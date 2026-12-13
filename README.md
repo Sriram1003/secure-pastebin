@@ -29,7 +29,7 @@ The provided context establishes text sharing, optional TTL and view limits, and
 | Request | Success | Errors |
 | --- | --- | --- |
 | `GET /api/healthz` | `200 {"ok":true}` after querying the paste table | `503 {"ok":false}` if storage/configuration/schema is unavailable |
-| `POST /api/pastes` | `201 {"id":"...","url":"https://host/p/..."}` | `400` invalid input, `503` storage/configuration failure |
+| `POST /api/pastes` | `201 {"id":"...","url":"https://host/p/...","expires_at":"..."}` (`expires_at` is `null` without TTL) | `400` invalid input, `503` storage/configuration failure |
 | `GET /api/pastes/:id` | `200 {"content":"...","remaining_views":null,"expires_at":null}` | `404` missing, expired, exhausted, or malformed ID; `503` storage failure |
 | `GET /p/:id` | `200` HTML showing literal text | `404` unavailable; `503` storage failure |
 | `HEAD` on either read endpoint | `405`, no view consumed | `Allow: GET` |
@@ -42,6 +42,7 @@ Creation requires `Content-Type: application/json` and accepts:
 
 - `content`: nonblank string, preserved exactly, at most 100,000 UTF-8 bytes. Null characters and unpaired Unicode surrogates are rejected because PostgreSQL text cannot represent them faithfully.
 - `ttl_seconds` and `max_views`: optional integers from 1 to 2,147,483,647. Omit to disable that limit; explicit `null`, strings, fractions, zero, and negatives are rejected. Unknown fields are rejected.
+- The form accepts a manually entered whole-number duration in seconds, minutes, hours, or days. TTL starts at paste creation, not when the link is shared or opened. The success message shows the exact database-computed expiry.
 - Request JSON is bounded to 650,000 bytes, including chunked bodies. Invalid media types and oversized requests currently return 400.
 - IDs contain 128 random bits, encoded as 22 URL-safe characters. They are unguessable links, not authenticated access controls.
 - Read responses report remaining views **after** that request; the final permitted read returns zero. Unlimited values are `null`. Expiration timestamps are ISO timestamps in JSON.
@@ -55,7 +56,7 @@ Every API read and HTML visit executes the same single `UPDATE ... WHERE ... RET
 
 Expiry is measured at database statement start. A request beginning before expiry may finish after expiry. All reads, including unlimited pastes, use the same update for simplicity, so a heavily shared paste can serialize writes.
 
-The browser view is a direct HTML route handler, avoiding React render retries and link prefetch consuming extra views. The home page uses a normal anchor for opening a paste and does not preview it automatically. When a paste has a TTL, a small browser script displays the deadline in the viewer's local time and removes its text from an already-open page at expiry. The database still decides whether a new request may read it. Both read routes explicitly reject HEAD and disable caching. Successful database consumption counts even if the client disconnects before receiving the response. Bots, link scanners, refreshes, and retries that perform GET can consume views; this is a deliberate consequence of this provisional GET-based contract.
+The browser view is a direct HTML route handler, avoiding React render retries and link prefetch consuming extra views. The home page uses a normal anchor for opening a paste and does not preview it automatically. When a paste has a TTL, a small browser script displays the deadline in the viewer's local time and removes its text from an already-open page at expiry. That timer uses the remaining lifetime reported by PostgreSQL and a monotonic browser clock, so an inaccurate phone clock cannot expire the open page early. The database still decides whether a new request may read it. Both read routes explicitly reject HEAD and disable caching. Successful database consumption counts even if the client disconnects before receiving the response. Bots, link scanners, refreshes, and retries that perform GET can consume views; this is a deliberate consequence of this provisional GET-based contract.
 
 ## Safety and scope
 

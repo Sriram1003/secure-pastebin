@@ -5,6 +5,7 @@ import { runInNewContext } from 'node:vm';
 import { createStore, type Query } from '../lib/store';
 import { handlers, head } from '../lib/http';
 import { validate, MAX_BODY_BYTES } from '../lib/validation';
+import { toTtlSeconds } from '../lib/duration';
 
 const db = new PGlite();
 const query: Query = async <T>(sql: string, values?: unknown[]) => (await db.query<T>(sql, values)).rows;
@@ -16,6 +17,15 @@ beforeEach(async () => { await db.exec('DELETE FROM pastes'); });
 afterAll(async () => { await db.close(); });
 
 describe('input validation', () => {
+  it('converts manually entered durations and rejects invalid limits', () => {
+    expect(toTtlSeconds('', 60)).toBeUndefined();
+    expect(toTtlSeconds('1', 60)).toBe(60);
+    expect(toTtlSeconds('2', 3600)).toBe(7200);
+    expect(toTtlSeconds('3', 86400)).toBe(259200);
+    expect(() => toTtlSeconds('1.5', 60)).toThrow();
+    expect(() => toTtlSeconds('0', 60)).toThrow();
+    expect(() => toTtlSeconds('25000', 86400)).toThrow();
+  });
   it.each([null, [], {}, { content: '' }, { content: ' \n' }, { content: 1 }, { content: 'x', extra: true }, { content: '\u0000' }, { content: '\ud800' }, { content: 'x', ttl_seconds: 0 }, { content: 'x', max_views: -1 }, { content: 'x', max_views: 1.5 }, { content: 'x', max_views: '2' }, { content: 'x', ttl_seconds: null }, { content: 'x', ttl_seconds: 2147483648 }])('rejects invalid input %j', value => {
     expect(() => validate(value)).toThrow();
   });
@@ -40,9 +50,10 @@ describe('database and HTTP behavior', () => {
   it('creates a share URL and preserves text', async () => {
     const response = await api.create(request({ content: '  hello\nworld 🙂' }));
     expect(response.status).toBe(201);
-    const { id, url } = await response.json();
+    const { id, url, expires_at } = await response.json();
     expect(id).toMatch(/^[\w-]{22}$/);
     expect(url).toBe(`http://localhost:3000/p/${id}`);
+    expect(expires_at).toBeNull();
     expect(await (await api.read(id)).json()).toEqual({ content: '  hello\nworld 🙂', remaining_views: null, expires_at: null });
   });
   it('returns 404 for unknown and malformed identifiers', async () => {
@@ -72,6 +83,8 @@ describe('database and HTTP behavior', () => {
     const result = await db.query<{ seconds: string }>('SELECT EXTRACT(EPOCH FROM (expires_at-created_at))::text AS seconds FROM pastes WHERE id=$1', [p.id]);
     expect(Number(result.rows[0].seconds)).toBe(60);
     expect((await api.read(p.id)).status).toBe(200);
+    const response = await api.create(request({ content: 'timed', ttl_seconds: 60 }));
+    expect(new Date((await response.json()).expires_at).getTime()).toBeGreaterThan(Date.now());
   });
   it('expires without consuming another view', async () => {
     const p = await store.create({ content: 'hello', ttl_seconds: 60, max_views: 2 });
@@ -85,17 +98,18 @@ describe('database and HTTP behavior', () => {
     const html = await (await api.page(limited.id)).text();
     expect(html).toContain('src="/paste-expiry.js"');
     expect(html).toMatch(/data-expires-at="\d+"/);
+    expect(html).toMatch(/data-remaining-ms="\d+"/);
     expect(html).toContain('id="paste-content"');
     const unlimited = await store.create({ content: 'no deadline' });
     expect(await (await api.page(unlimited.id)).text()).not.toContain('src="/paste-expiry.js"');
   });
   it('removes already-open content when its deadline arrives', async () => {
     const script = await readFile(new URL('../public/paste-expiry.js', import.meta.url), 'utf8');
-    let now = 1000;
+    let elapsed = 0;
     let removed = false;
     let noteRemoved = false;
     let scheduled: (() => void) | undefined;
-    const status = { dataset: { expiresAt: '2000' }, textContent: 'Shared text' };
+    const status = { dataset: { expiresAt: '2000', remainingMs: '2000' }, textContent: 'Shared text' };
     const content = { remove: () => { removed = true; } };
     const note = { remove: () => { noteRemoved = true; } };
     const heading = { textContent: 'Shared text' };
@@ -108,11 +122,11 @@ describe('database and HTTP behavior', () => {
       addEventListener: () => {}
     };
     const window = { clearTimeout: () => {}, setTimeout: (callback: () => void) => { scheduled = callback; return 1; }, addEventListener: () => {} };
-    class ClockDate extends Date { static now() { return now; } }
-    runInNewContext(script, { document, window, Date: ClockDate });
+    class SkewedDate extends Date { static now() { return 99999999; } }
+    runInNewContext(script, { document, window, Date: SkewedDate, performance: { now: () => elapsed } });
     expect(removed).toBe(false);
     expect(scheduled).toBeDefined();
-    now = 2000;
+    elapsed = 2000;
     scheduled?.();
     expect(removed).toBe(true);
     expect(noteRemoved).toBe(true);

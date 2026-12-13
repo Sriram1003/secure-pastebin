@@ -1,12 +1,12 @@
 import { randomBytes } from 'node:crypto';
 import type { PasteInput } from './validation';
-export type Row = { id: string; content: string; expires_at: string | Date | null; remaining_views: number | null };
+export type Row = { id: string; content: string; expires_at: string | Date | null; remaining_views: number | null; read_at?: string | Date };
 export type Query = <T>(sql: string, values?: unknown[]) => Promise<T[]>;
 export const CONSUME_SQL = `UPDATE pastes
  SET remaining_views = CASE WHEN remaining_views IS NULL THEN NULL ELSE remaining_views - 1 END
  WHERE id = $1 AND (expires_at IS NULL OR expires_at > statement_timestamp())
  AND (remaining_views IS NULL OR remaining_views > 0)
- RETURNING id, content, expires_at, remaining_views`;
+ RETURNING id, content, expires_at, remaining_views, statement_timestamp() AS read_at`;
 export function createStore(query: Query) {
   return {
     async create(input: PasteInput) {

@@ -17,7 +17,7 @@ export function handlers(getStore: () => Store) {
         const input = await readInput(request);
         const base = origin(request);
         const paste = await getStore().create(input);
-        return json({ id: paste.id, url: `${base}/p/${paste.id}` }, 201);
+        return json({ id: paste.id, url: `${base}/p/${paste.id}`, expires_at: paste.expires_at }, 201);
       } catch (error) {
         if (error instanceof InputError) return json({ error: error.message }, 400);
         return json({ error: 'Storage is temporarily unavailable.' }, 503);
@@ -39,8 +39,10 @@ export function handlers(getStore: () => Store) {
         if (!paste) return htmlPage('Paste unavailable', '<p>This paste has expired, reached its view limit, or does not exist.</p>', 404);
         const remaining = paste.remaining_views === null ? 'No view limit' : `${paste.remaining_views} views remaining after this visit`;
         const expiresAt = paste.expires_at ? new Date(paste.expires_at) : null;
+        if (expiresAt && !paste.read_at) throw new Error('Missing database read time');
         const expiry = expiresAt ? `Expires at <time id="expiry-time" datetime="${expiresAt.toISOString()}">${expiresAt.toISOString()} UTC</time>` : 'No time limit';
-        const expiryData = expiresAt ? ` data-expires-at="${expiresAt.getTime()}"` : '';
+        const remainingMs = expiresAt ? Math.max(0, expiresAt.getTime() - new Date(paste.read_at!).getTime()) : null;
+        const expiryData = expiresAt ? ` data-expires-at="${expiresAt.getTime()}" data-remaining-ms="${remainingMs}"` : '';
         return htmlPage('Shared text', `<p class="meta" id="expiry-status"${expiryData}>${remaining} &middot; ${expiry}</p><pre id="paste-content">${escapeHtml(paste.content)}</pre><p class="meta" id="visit-note">Refreshing this page consumes another view.</p>`, 200, Boolean(expiresAt));
       } catch { return htmlPage('Temporarily unavailable', '<p>We could not reach storage. Please try again later.</p>', 503); }
     }
