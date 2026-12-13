@@ -14,7 +14,7 @@ Checked on 2026-12-13 in the local workspace and against the public Vercel deplo
 | Safe text rendering | Literal `<script>alert(1)</script>` was HTML-escaped in the first HTML response. |
 | Public TTL | A paste with `ttl_seconds:1` returned 404 from the API after a two-second wait. |
 | One-minute TTL | A paste with `ttl_seconds:60` returned 200 before expiry and 404 after 62 seconds. |
-| Open-page expiry | Automated browser-script test confirmed the already-open paste text is removed at its deadline. |
+| Open-page expiry | A live 25-second paste was opened in a browser. Without reloading, the page changed to “Paste unavailable” and removed the text at expiry. The browser-script test also passed. |
 | Official evaluator contract | Not verified: the linked exercise API contract was not recoverable from the two supplied screenshots or referenced conversation. |
 
 The PGlite tests execute the production schema and SQL, including a 25-call final-view test. PGlite serializes those statements; the separate live HTTP concurrency check exercised the deployed application and Neon database. The opt-in Neon integration tests were not run because no separate test database URL was configured. Public smoke tests used only short-lived test pastes in the production database. After the open-page fix, the local suite passed 36 tests with 2 skipped; typecheck and build passed.

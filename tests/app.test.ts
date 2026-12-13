@@ -93,15 +93,17 @@ describe('database and HTTP behavior', () => {
     const script = await readFile(new URL('../public/paste-expiry.js', import.meta.url), 'utf8');
     let now = 1000;
     let removed = false;
+    let noteRemoved = false;
     let scheduled: (() => void) | undefined;
     const status = { dataset: { expiresAt: '2000' }, textContent: 'Shared text' };
     const content = { remove: () => { removed = true; } };
+    const note = { remove: () => { noteRemoved = true; } };
     const heading = { textContent: 'Shared text' };
     const time = { textContent: '' };
     const document = {
       title: 'Shared text',
       hidden: false,
-      getElementById: (id: string) => ({ 'expiry-status': status, 'paste-content': content, 'expiry-time': time })[id as 'expiry-status' | 'paste-content' | 'expiry-time'],
+      getElementById: (id: string) => ({ 'expiry-status': status, 'paste-content': content, 'expiry-time': time, 'visit-note': note })[id as 'expiry-status' | 'paste-content' | 'expiry-time' | 'visit-note'],
       querySelector: () => heading,
       addEventListener: () => {}
     };
@@ -113,6 +115,7 @@ describe('database and HTTP behavior', () => {
     now = 2000;
     scheduled?.();
     expect(removed).toBe(true);
+    expect(noteRemoved).toBe(true);
     expect(heading.textContent).toBe('Paste unavailable');
     expect(status.textContent).toBe('This paste has expired.');
   });

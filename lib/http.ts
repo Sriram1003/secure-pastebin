@@ -41,7 +41,7 @@ export function handlers(getStore: () => Store) {
         const expiresAt = paste.expires_at ? new Date(paste.expires_at) : null;
         const expiry = expiresAt ? `Expires at <time id="expiry-time" datetime="${expiresAt.toISOString()}">${expiresAt.toISOString()} UTC</time>` : 'No time limit';
         const expiryData = expiresAt ? ` data-expires-at="${expiresAt.getTime()}"` : '';
-        return htmlPage('Shared text', `<p class="meta" id="expiry-status"${expiryData}>${remaining} &middot; ${expiry}</p><pre id="paste-content">${escapeHtml(paste.content)}</pre><p class="meta">Refreshing this page consumes another view.</p>`, 200, Boolean(expiresAt));
+        return htmlPage('Shared text', `<p class="meta" id="expiry-status"${expiryData}>${remaining} &middot; ${expiry}</p><pre id="paste-content">${escapeHtml(paste.content)}</pre><p class="meta" id="visit-note">Refreshing this page consumes another view.</p>`, 200, Boolean(expiresAt));
       } catch { return htmlPage('Temporarily unavailable', '<p>We could not reach storage. Please try again later.</p>', 503); }
     }
   };

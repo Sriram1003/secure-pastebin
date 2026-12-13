@@ -14,6 +14,7 @@
     const remaining = expiresAt - Date.now();
     if (remaining <= 0) {
       content.remove();
+      document.getElementById('visit-note')?.remove();
       heading.textContent = 'Paste unavailable';
       status.textContent = 'This paste has expired.';
       document.title = 'Paste unavailable · Pastebin Lite';
