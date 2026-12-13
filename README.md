@@ -2,7 +2,7 @@
 
 A small text-sharing app: write a paste, create a link, and optionally limit its lifetime or number of reads. Built with Next.js, TypeScript, and Neon PostgreSQL for Vercel deployment.
 
-Keep this repository **private**. Do not include the exercise screenshots, confidential prompt, credentials, or submitted material in a public repository. No public deployment or repository publication has been performed.
+Keep this repository **private**. Do not include the exercise screenshots, confidential prompt, credentials, or submitted material in a public repository. The app is deployed at [aganitha-pastebin-lite.vercel.app](https://aganitha-pastebin-lite.vercel.app); the source repository remains private.
 
 ## Run locally
 
@@ -78,6 +78,6 @@ To test Neon concurrency, migrate a dedicated test database and set `NEON_TEST_D
 
 ## Deployment and review
 
-See [DEPLOYMENT.md](DEPLOYMENT.md). Deploy only after authorizing the target Neon and Vercel accounts. Keep the source repository private and grant the reviewer access. Do not upload the confidential prompt or screenshots. A reviewer-facing application URL, private repository URL, conversation link, and narrated video are separate submission items; this project does not fabricate those artifacts.
+See [DEPLOYMENT.md](DEPLOYMENT.md) for the actual deployment and maintenance steps. Keep the source repository private and grant the reviewer access. Do not upload the confidential prompt or screenshots. A reviewer-facing conversation link and narrated video are separate submission items; this project does not fabricate those artifacts.
 
 Technical references: [Next.js route handlers](https://nextjs.org/docs/app/getting-started/route-handlers), [Neon serverless driver](https://neon.com/docs/serverless/serverless-driver).
