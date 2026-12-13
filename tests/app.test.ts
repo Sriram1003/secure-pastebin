@@ -1,0 +1,119 @@
+import { beforeAll, afterAll, beforeEach, describe, expect, it } from 'vitest';
+import { PGlite } from '@electric-sql/pglite';
+import { readFile } from 'node:fs/promises';
+import { createStore, type Query } from '../lib/store';
+import { handlers, head } from '../lib/http';
+import { validate, MAX_BODY_BYTES } from '../lib/validation';
+
+const db = new PGlite();
+const query: Query = async <T>(sql: string, values?: unknown[]) => (await db.query<T>(sql, values)).rows;
+const store = createStore(query);
+const api = handlers(() => store);
+const request = (data: unknown) => new Request('http://localhost:3000/api/pastes', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
+beforeAll(async () => { await db.exec(await readFile(new URL('../db/schema.sql', import.meta.url), 'utf8')); }, 30000);
+beforeEach(async () => { await db.exec('DELETE FROM pastes'); });
+afterAll(async () => { await db.close(); });
+
+describe('input validation', () => {
+  it.each([null, [], {}, { content: '' }, { content: ' \n' }, { content: 1 }, { content: 'x', extra: true }, { content: '\u0000' }, { content: '\ud800' }, { content: 'x', ttl_seconds: 0 }, { content: 'x', max_views: -1 }, { content: 'x', max_views: 1.5 }, { content: 'x', max_views: '2' }, { content: 'x', ttl_seconds: null }, { content: 'x', ttl_seconds: 2147483648 }])('rejects invalid input %j', value => {
+    expect(() => validate(value)).toThrow();
+  });
+  it('preserves whitespace and valid Unicode', () => { expect(validate({ content: '  hello 🙂\n' }).content).toBe('  hello 🙂\n'); });
+  it('enforces UTF-8 byte size', () => {
+    expect(validate({ content: 'x'.repeat(100000) }).content).toHaveLength(100000);
+    expect(() => validate({ content: '🙂'.repeat(25001) })).toThrow();
+  });
+  it('rejects malformed JSON', async () => {
+    const response = await api.create(new Request('http://localhost/api/pastes', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{' }));
+    expect(response.status).toBe(400);
+  });
+  it('rejects wrong content type', async () => {
+    expect((await api.create(new Request('http://localhost/api/pastes', { method: 'POST', body: '{}' }))).status).toBe(400);
+  });
+  it('bounds body size without trusting Content-Length', async () => {
+    const response = await api.create(request({ content: 'x'.repeat(MAX_BODY_BYTES) }));
+    expect(response.status).toBe(400);
+  });
+});
+describe('database and HTTP behavior', () => {
+  it('creates a share URL and preserves text', async () => {
+    const response = await api.create(request({ content: '  hello\nworld 🙂' }));
+    expect(response.status).toBe(201);
+    const { id, url } = await response.json();
+    expect(id).toMatch(/^[\w-]{22}$/);
+    expect(url).toBe(`http://localhost:3000/p/${id}`);
+    expect(await (await api.read(id)).json()).toEqual({ content: '  hello\nworld 🙂', remaining_views: null, expires_at: null });
+  });
+  it('returns 404 for unknown and malformed identifiers', async () => {
+    for (const id of ['missing', 'a'.repeat(22), "' OR 1=1 --"]) expect((await api.read(id)).status).toBe(404);
+  });
+  it('allows exactly N views and returns zero on the last view', async () => {
+    const p = await store.create({ content: 'hello', max_views: 2 });
+    expect((await (await api.read(p.id)).json()).remaining_views).toBe(1);
+    expect((await (await api.read(p.id)).json()).remaining_views).toBe(0);
+    expect((await api.read(p.id)).status).toBe(404);
+  });
+  it('counts API and HTML visits together', async () => {
+    const p = await store.create({ content: 'hello', max_views: 2 });
+    expect((await api.page(p.id)).status).toBe(200);
+    expect((await api.read(p.id)).status).toBe(200);
+    expect((await api.page(p.id)).status).toBe(404);
+  });
+  it('permits only one of 25 competing final-view calls (embedded DB serializes statements)', async () => {
+    const p = await store.create({ content: 'one', max_views: 1 });
+    const responses = await Promise.all(Array.from({ length: 25 }, () => api.read(p.id)));
+    expect(responses.filter(r => r.status === 200)).toHaveLength(1);
+    expect(responses.filter(r => r.status === 404)).toHaveLength(24);
+    expect((await db.query<{ remaining_views: number }>('SELECT remaining_views FROM pastes WHERE id=$1', [p.id])).rows[0].remaining_views).toBe(0);
+  });
+  it('uses database timestamps for TTL creation', async () => {
+    const p = await store.create({ content: 'hello', ttl_seconds: 60 });
+    const result = await db.query<{ seconds: string }>('SELECT EXTRACT(EPOCH FROM (expires_at-created_at))::text AS seconds FROM pastes WHERE id=$1', [p.id]);
+    expect(Number(result.rows[0].seconds)).toBe(60);
+    expect((await api.read(p.id)).status).toBe(200);
+  });
+  it('expires without consuming another view', async () => {
+    const p = await store.create({ content: 'hello', ttl_seconds: 60, max_views: 2 });
+    await db.query("UPDATE pastes SET expires_at=statement_timestamp()-interval '1 second' WHERE id=$1", [p.id]);
+    expect((await api.read(p.id)).status).toBe(404);
+    expect((await api.page(p.id)).status).toBe(404);
+    expect((await db.query<{ remaining_views: number }>('SELECT remaining_views FROM pastes WHERE id=$1', [p.id])).rows[0].remaining_views).toBe(2);
+  });
+  it('treats the exact expiry boundary as unavailable', async () => {
+    const p = await store.create({ content: 'hello' });
+    await db.query('UPDATE pastes SET expires_at=statement_timestamp() WHERE id=$1', [p.id]);
+    expect(await store.consume(p.id)).toBeNull();
+  });
+  it('escapes markup and prevents browser script execution', async () => {
+    const p = await store.create({ content: '</pre><script>alert(1)</script><img src=x onerror=alert(1)> & "hello"' });
+    const response = await api.page(p.id);
+    const html = await response.text();
+    expect(html).not.toContain('<script>');
+    expect(html).not.toContain('<img');
+    expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+    expect(response.headers.get('Content-Security-Policy')).toContain("default-src 'none'");
+  });
+  it('stores SQL-looking text as data', async () => {
+    const content = "'); DROP TABLE pastes; --";
+    const p = await store.create({ content });
+    expect((await store.consume(p.id))?.content).toBe(content);
+    await expect(store.healthy()).resolves.toBeUndefined();
+  });
+  it('does not consume on HEAD', async () => {
+    const p = await store.create({ content: 'one', max_views: 1 });
+    expect(head().status).toBe(405);
+    expect((await api.read(p.id)).status).toBe(200);
+  });
+  it('disables caching for successes and errors', async () => {
+    const p = await store.create({ content: 'hello' });
+    for (const response of [await api.read(p.id), await api.read('missing'), await api.page(p.id), await api.page('missing')]) expect(response.headers.get('Cache-Control')).toContain('no-store');
+  });
+  it('reports database readiness', async () => { expect(await (await api.health()).json()).toEqual({ ok: true }); });
+  it('does not leak storage errors', async () => {
+    const broken = handlers(() => { throw new Error('secret connection string'); });
+    for (const response of [await broken.create(request({ content: 'hi' })), await broken.read('a'.repeat(22)), await broken.page('a'.repeat(22)), await broken.health()]) {
+      expect(response.status).toBe(503);
+      expect(await response.text()).not.toContain('secret');
+    }
+  });
+});
