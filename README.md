@@ -55,13 +55,13 @@ Every API read and HTML visit executes the same single `UPDATE ... WHERE ... RET
 
 Expiry is measured at database statement start. A request beginning before expiry may finish after expiry. All reads, including unlimited pastes, use the same update for simplicity, so a heavily shared paste can serialize writes.
 
-The browser view is a direct HTML route handler, avoiding React render retries and link prefetch consuming extra views. The home page uses a normal anchor for opening a paste and does not preview it automatically. Both read routes explicitly reject HEAD and disable caching. Successful database consumption counts even if the client disconnects before receiving the response. Bots, link scanners, refreshes, and retries that perform GET can consume views; this is a deliberate consequence of this provisional GET-based contract.
+The browser view is a direct HTML route handler, avoiding React render retries and link prefetch consuming extra views. The home page uses a normal anchor for opening a paste and does not preview it automatically. When a paste has a TTL, a small browser script displays the deadline in the viewer's local time and removes its text from an already-open page at expiry. The database still decides whether a new request may read it. Both read routes explicitly reject HEAD and disable caching. Successful database consumption counts even if the client disconnects before receiving the response. Bots, link scanners, refreshes, and retries that perform GET can consume views; this is a deliberate consequence of this provisional GET-based contract.
 
 ## Safety and scope
 
 All SQL values are parameterized. Browser content is HTML-escaped inside a `pre` element; no Markdown, HTML execution, or dangerous HTML injection is used. The viewer applies a restrictive Content Security Policy, no-referrer policy, noindex, and no-store headers, including error responses. Creation uses React's normal safe text handling. Database exceptions and secrets are not returned to clients.
 
-Expiration denies access but does not physically erase rows. An operator may separately remove expired/exhausted rows according to a retention policy; no cleanup job is deployed. No accounts, encryption at the application layer, abuse throttling, or edit/delete endpoints are included. This is a take-home implementation, not a hardened public anonymous hosting service.
+Expiration denies access and clears text from an open page with JavaScript, but cannot revoke text someone already copied, saved, or captured. It does not physically erase rows. An operator may separately remove expired/exhausted rows according to a retention policy; no cleanup job is deployed. No accounts, encryption at the application layer, abuse throttling, or edit/delete endpoints are included. This is a take-home implementation, not a hardened public anonymous hosting service.
 
 ## Verification
 

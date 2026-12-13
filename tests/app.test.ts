@@ -1,6 +1,7 @@
 import { beforeAll, afterAll, beforeEach, describe, expect, it } from 'vitest';
 import { PGlite } from '@electric-sql/pglite';
 import { readFile } from 'node:fs/promises';
+import { runInNewContext } from 'node:vm';
 import { createStore, type Query } from '../lib/store';
 import { handlers, head } from '../lib/http';
 import { validate, MAX_BODY_BYTES } from '../lib/validation';
@@ -78,6 +79,42 @@ describe('database and HTTP behavior', () => {
     expect((await api.read(p.id)).status).toBe(404);
     expect((await api.page(p.id)).status).toBe(404);
     expect((await db.query<{ remaining_views: number }>('SELECT remaining_views FROM pastes WHERE id=$1', [p.id])).rows[0].remaining_views).toBe(2);
+  });
+  it('includes a timed browser expiry for an open paste', async () => {
+    const limited = await store.create({ content: 'short lived', ttl_seconds: 60 });
+    const html = await (await api.page(limited.id)).text();
+    expect(html).toContain('src="/paste-expiry.js"');
+    expect(html).toMatch(/data-expires-at="\d+"/);
+    expect(html).toContain('id="paste-content"');
+    const unlimited = await store.create({ content: 'no deadline' });
+    expect(await (await api.page(unlimited.id)).text()).not.toContain('src="/paste-expiry.js"');
+  });
+  it('removes already-open content when its deadline arrives', async () => {
+    const script = await readFile(new URL('../public/paste-expiry.js', import.meta.url), 'utf8');
+    let now = 1000;
+    let removed = false;
+    let scheduled: (() => void) | undefined;
+    const status = { dataset: { expiresAt: '2000' }, textContent: 'Shared text' };
+    const content = { remove: () => { removed = true; } };
+    const heading = { textContent: 'Shared text' };
+    const time = { textContent: '' };
+    const document = {
+      title: 'Shared text',
+      hidden: false,
+      getElementById: (id: string) => ({ 'expiry-status': status, 'paste-content': content, 'expiry-time': time })[id as 'expiry-status' | 'paste-content' | 'expiry-time'],
+      querySelector: () => heading,
+      addEventListener: () => {}
+    };
+    const window = { clearTimeout: () => {}, setTimeout: (callback: () => void) => { scheduled = callback; return 1; }, addEventListener: () => {} };
+    class ClockDate extends Date { static now() { return now; } }
+    runInNewContext(script, { document, window, Date: ClockDate });
+    expect(removed).toBe(false);
+    expect(scheduled).toBeDefined();
+    now = 2000;
+    scheduled?.();
+    expect(removed).toBe(true);
+    expect(heading.textContent).toBe('Paste unavailable');
+    expect(status.textContent).toBe('This paste has expired.');
   });
   it('treats the exact expiry boundary as unavailable', async () => {
     const p = await store.create({ content: 'hello' });

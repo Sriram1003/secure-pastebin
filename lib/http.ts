@@ -38,8 +38,10 @@ export function handlers(getStore: () => Store) {
         const paste = await getStore().consume(id);
         if (!paste) return htmlPage('Paste unavailable', '<p>This paste has expired, reached its view limit, or does not exist.</p>', 404);
         const remaining = paste.remaining_views === null ? 'No view limit' : `${paste.remaining_views} views remaining after this visit`;
-        const expiry = paste.expires_at ? `Expires ${new Date(paste.expires_at).toISOString()}` : 'No time limit';
-        return htmlPage('Shared text', `<p class="meta">${remaining} &middot; ${expiry}</p><pre>${escapeHtml(paste.content)}</pre><p class="meta">Refreshing this page consumes another view.</p>`);
+        const expiresAt = paste.expires_at ? new Date(paste.expires_at) : null;
+        const expiry = expiresAt ? `Expires at <time id="expiry-time" datetime="${expiresAt.toISOString()}">${expiresAt.toISOString()} UTC</time>` : 'No time limit';
+        const expiryData = expiresAt ? ` data-expires-at="${expiresAt.getTime()}"` : '';
+        return htmlPage('Shared text', `<p class="meta" id="expiry-status"${expiryData}>${remaining} &middot; ${expiry}</p><pre id="paste-content">${escapeHtml(paste.content)}</pre><p class="meta">Refreshing this page consumes another view.</p>`, 200, Boolean(expiresAt));
       } catch { return htmlPage('Temporarily unavailable', '<p>We could not reach storage. Please try again later.</p>', 503); }
     }
   };
@@ -47,6 +49,7 @@ export function handlers(getStore: () => Store) {
 export function escapeHtml(value: string) {
   return value.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 }
-function htmlPage(title: string, body: string, status = 200) {
-  return new Response(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} · Pastebin Lite</title><link rel="stylesheet" href="/paste.css"></head><body><main><a class="brand" href="/">P / Pastebin Lite</a><section><p class="eyebrow">A LITTLE SPACE FOR YOUR WORDS</p><h1>${title}</h1>${body}<a class="button" href="/">Create a new paste</a></section></main></body></html>`, { status, headers: { ...headers, 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': "default-src 'none'; style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" } });
+function htmlPage(title: string, body: string, status = 200, hasExpiry = false) {
+  const script = hasExpiry ? '<script src="/paste-expiry.js" defer></script>' : '';
+  return new Response(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} · Pastebin Lite</title><link rel="stylesheet" href="/paste.css">${script}</head><body><main><a class="brand" href="/">P / Pastebin Lite</a><section><p class="eyebrow">A LITTLE SPACE FOR YOUR WORDS</p><h1>${title}</h1>${body}<a class="button" href="/">Create a new paste</a></section></main></body></html>`, { status, headers: { ...headers, 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" } });
 }
