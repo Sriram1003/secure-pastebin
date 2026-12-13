@@ -30,8 +30,8 @@ The provided context establishes text sharing, optional TTL and view limits, and
 | --- | --- | --- |
 | `GET /api/healthz` | `200 {"ok":true}` after querying the paste table | `503 {"ok":false}` if storage/configuration/schema is unavailable |
 | `POST /api/pastes` | `201 {"id":"...","url":"https://host/p/...","expires_at":"..."}` (`expires_at` is `null` without TTL) | `400` invalid input, `503` storage/configuration failure |
-| `GET /api/pastes/:id` | `200 {"content":"...","remaining_views":null,"expires_at":null}` | `404` missing, expired, exhausted, or malformed ID; `503` storage failure |
-| `GET /p/:id` | `200` HTML showing literal text | `404` unavailable; `503` storage failure |
+| `GET /api/pastes/:id` | `200 {"content":"...","remaining_views":null,"expires_at":null,"remaining_ms":null}` | `404` missing, expired, exhausted, or malformed ID; `503` storage failure |
+| `GET /p/:id` | `200` HTML viewer shell; browser JavaScript fetches the API to show text | `404` unavailable; `503` storage failure |
 | `HEAD` on either read endpoint | `405`, no view consumed | `Allow: GET` |
 
 Creation requires `Content-Type: application/json` and accepts:
@@ -52,15 +52,15 @@ Creation requires `Content-Type: application/json` and accepts:
 
 ## Why a view is atomic
 
-Every API read and HTML visit executes the same single `UPDATE ... WHERE ... RETURNING` statement. The condition checks expiry and positive remaining views; the update decrements only a limited counter and returns the content. PostgreSQL locks the row and rechecks the condition after a competing update under its default read-committed isolation. Two requests cannot both consume a final view. There is no separate read-then-decrement race or process-local counter.
+Every API read, including the browser viewer's fetch, executes the same single `UPDATE ... WHERE ... RETURNING` statement. The condition checks expiry and positive remaining views; the update decrements only a limited counter and returns the content. PostgreSQL locks the row and rechecks the condition after a competing update under its default read-committed isolation. Two requests cannot both consume a final view. There is no separate read-then-decrement race or process-local counter.
 
 Expiry is measured at database statement start. A request beginning before expiry may finish after expiry. All reads, including unlimited pastes, use the same update for simplicity, so a heavily shared paste can serialize writes.
 
-The browser view is a direct HTML route handler, avoiding React render retries and link prefetch consuming extra views. The home page uses a normal anchor for opening a paste and does not preview it automatically. When a paste has a TTL, a small browser script displays the deadline in the viewer's local time and removes its text from an already-open page at expiry. That timer uses the remaining lifetime reported by PostgreSQL and a monotonic browser clock, so an inaccurate phone clock cannot expire the open page early. The database still decides whether a new request may read it. Both read routes explicitly reject HEAD and disable caching. Successful database consumption counts even if the client disconnects before receiving the response. Bots, link scanners, refreshes, and retries that perform GET can consume views; this is a deliberate consequence of this provisional GET-based contract.
+The HTML page checks availability without consuming a view and contains no paste text. Its browser script fetches the API once to display the paste, so standard link previews, including WhatsApp previews, cannot use the only view before a person opens it. JavaScript is required to read from the browser page. A scanner that executes JavaScript or requests the API directly may still consume a view. When a paste has a TTL, the script displays the deadline in the viewer's local time and removes its text from an already-open page at expiry. That timer uses the remaining lifetime reported by PostgreSQL and a monotonic browser clock, so an inaccurate phone clock cannot expire the open page early. The database still decides whether a new request may read it. Both read routes explicitly reject HEAD and disable caching. Successful database consumption counts even if the client disconnects before receiving the response.
 
 ## Safety and scope
 
-All SQL values are parameterized. Browser content is HTML-escaped inside a `pre` element; no Markdown, HTML execution, or dangerous HTML injection is used. The viewer applies a restrictive Content Security Policy, no-referrer policy, noindex, and no-store headers, including error responses. Creation uses React's normal safe text handling. Database exceptions and secrets are not returned to clients.
+All SQL values are parameterized. The viewer inserts browser content through `textContent` into a `pre` element; no Markdown, HTML execution, or dangerous HTML injection is used. The viewer applies a restrictive Content Security Policy, no-referrer policy, noindex, and no-store headers, including error responses. Creation uses React's normal safe text handling. Database exceptions and secrets are not returned to clients.
 
 Expiration denies access and clears text from an open page with JavaScript, but cannot revoke text someone already copied, saved, or captured. It does not physically erase rows. An operator may separately remove expired/exhausted rows according to a retention policy; no cleanup job is deployed. No accounts, encryption at the application layer, abuse throttling, or edit/delete endpoints are included. This is a take-home implementation, not a hardened public anonymous hosting service.
 

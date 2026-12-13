@@ -54,7 +54,7 @@ describe('database and HTTP behavior', () => {
     expect(id).toMatch(/^[\w-]{22}$/);
     expect(url).toBe(`http://localhost:3000/p/${id}`);
     expect(expires_at).toBeNull();
-    expect(await (await api.read(id)).json()).toEqual({ content: '  hello\nworld 🙂', remaining_views: null, expires_at: null });
+    expect(await (await api.read(id)).json()).toEqual({ content: '  hello\nworld 🙂', remaining_views: null, expires_at: null, remaining_ms: null });
   });
   it('returns 404 for unknown and malformed identifiers', async () => {
     for (const id of ['missing', 'a'.repeat(22), "' OR 1=1 --"]) expect((await api.read(id)).status).toBe(404);
@@ -65,9 +65,10 @@ describe('database and HTTP behavior', () => {
     expect((await (await api.read(p.id)).json()).remaining_views).toBe(0);
     expect((await api.read(p.id)).status).toBe(404);
   });
-  it('counts API and HTML visits together', async () => {
-    const p = await store.create({ content: 'hello', max_views: 2 });
-    expect((await api.page(p.id)).status).toBe(200);
+  it('does not let link previews consume the only view', async () => {
+    const p = await store.create({ content: 'hello', max_views: 1 });
+    for (let i = 0; i < 3; i++) expect((await api.page(p.id)).status).toBe(200);
+    expect((await db.query<{ remaining_views: number }>('SELECT remaining_views FROM pastes WHERE id=$1', [p.id])).rows[0].remaining_views).toBe(1);
     expect((await api.read(p.id)).status).toBe(200);
     expect((await api.page(p.id)).status).toBe(404);
   });
@@ -96,40 +97,44 @@ describe('database and HTTP behavior', () => {
   it('includes a timed browser expiry for an open paste', async () => {
     const limited = await store.create({ content: 'short lived', ttl_seconds: 60 });
     const html = await (await api.page(limited.id)).text();
-    expect(html).toContain('src="/paste-expiry.js"');
-    expect(html).toMatch(/data-expires-at="\d+"/);
-    expect(html).toMatch(/data-remaining-ms="\d+"/);
+    expect(html).toContain('src="/paste-view.js"');
+    expect(html).toContain(`data-paste-id="${limited.id}"`);
     expect(html).toContain('id="paste-content"');
+    expect(html).not.toContain('short lived');
     const unlimited = await store.create({ content: 'no deadline' });
-    expect(await (await api.page(unlimited.id)).text()).not.toContain('src="/paste-expiry.js"');
+    expect(await (await api.page(unlimited.id)).text()).toContain('src="/paste-view.js"');
   });
   it('removes already-open content when its deadline arrives', async () => {
-    const script = await readFile(new URL('../public/paste-expiry.js', import.meta.url), 'utf8');
+    const script = await readFile(new URL('../public/paste-view.js', import.meta.url), 'utf8');
     let elapsed = 0;
     let removed = false;
     let noteRemoved = false;
     let scheduled: (() => void) | undefined;
-    const status = { dataset: { expiresAt: '2000', remainingMs: '2000' }, textContent: 'Shared text' };
-    const content = { remove: () => { removed = true; } };
-    const note = { remove: () => { noteRemoved = true; } };
+    const status = { textContent: 'Loading', append: () => {} };
+    const content = { textContent: '', hidden: true };
+    const note = { hidden: true };
     const heading = { textContent: 'Shared text' };
-    const time = { textContent: '' };
+    const root = { dataset: { pasteId: 'a'.repeat(22) } };
     const document = {
       title: 'Shared text',
       hidden: false,
-      getElementById: (id: string) => ({ 'expiry-status': status, 'paste-content': content, 'expiry-time': time, 'visit-note': note })[id as 'expiry-status' | 'paste-content' | 'expiry-time' | 'visit-note'],
+      getElementById: (id: string) => ({ 'paste-view': root, 'paste-status': status, 'paste-content': content, 'visit-note': note })[id as 'paste-view' | 'paste-status' | 'paste-content' | 'visit-note'],
       querySelector: () => heading,
+      createElement: () => ({ dateTime: '', textContent: '' }),
       addEventListener: () => {}
     };
     const window = { clearTimeout: () => {}, setTimeout: (callback: () => void) => { scheduled = callback; return 1; }, addEventListener: () => {} };
     class SkewedDate extends Date { static now() { return 99999999; } }
-    runInNewContext(script, { document, window, Date: SkewedDate, performance: { now: () => elapsed } });
-    expect(removed).toBe(false);
+    runInNewContext(script, { document, window, Date: SkewedDate, performance: { now: () => elapsed }, fetch: async () => ({ ok: true, status: 200, json: async () => ({ content: '<script>unsafe</script>', remaining_views: 0, expires_at: new Date(99999999 + 2000).toISOString(), remaining_ms: 2000 }) }), encodeURIComponent });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(content.textContent).toBe('<script>unsafe</script>');
+    expect(content.hidden).toBe(false);
     expect(scheduled).toBeDefined();
     elapsed = 2000;
     scheduled?.();
-    expect(removed).toBe(true);
-    expect(noteRemoved).toBe(true);
+    expect(content.textContent).toBe('');
+    expect(content.hidden).toBe(true);
+    expect(note.hidden).toBe(true);
     expect(heading.textContent).toBe('Paste unavailable');
     expect(status.textContent).toBe('This paste has expired.');
   });
@@ -138,14 +143,15 @@ describe('database and HTTP behavior', () => {
     await db.query('UPDATE pastes SET expires_at=statement_timestamp() WHERE id=$1', [p.id]);
     expect(await store.consume(p.id)).toBeNull();
   });
-  it('escapes markup and prevents browser script execution', async () => {
+  it('keeps untrusted text out of server HTML and enforces a restrictive policy', async () => {
     const p = await store.create({ content: '</pre><script>alert(1)</script><img src=x onerror=alert(1)> & "hello"' });
     const response = await api.page(p.id);
     const html = await response.text();
     expect(html).not.toContain('<script>');
     expect(html).not.toContain('<img');
-    expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;');
+    expect(html).not.toContain('alert(1)');
     expect(response.headers.get('Content-Security-Policy')).toContain("default-src 'none'");
+    expect((await (await api.read(p.id)).json()).content).toContain('<script>alert(1)</script>');
   });
   it('stores SQL-looking text as data', async () => {
     const content = "'); DROP TABLE pastes; --";

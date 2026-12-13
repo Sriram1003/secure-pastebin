@@ -26,7 +26,11 @@ export function handlers(getStore: () => Store) {
     async read(id: string) {
       try {
         const paste = await getStore().consume(id);
-        return paste ? json({ content: paste.content, remaining_views: paste.remaining_views, expires_at: paste.expires_at }) : unavailable();
+        if (!paste) return unavailable();
+        const remaining_ms = paste.expires_at && paste.read_at
+          ? Math.max(0, new Date(paste.expires_at).getTime() - new Date(paste.read_at).getTime())
+          : null;
+        return json({ content: paste.content, remaining_views: paste.remaining_views, expires_at: paste.expires_at, remaining_ms });
       } catch { return json({ error: 'Storage is temporarily unavailable.' }, 503); }
     },
     async health() {
@@ -35,23 +39,13 @@ export function handlers(getStore: () => Store) {
     },
     async page(id: string) {
       try {
-        const paste = await getStore().consume(id);
-        if (!paste) return htmlPage('Paste unavailable', '<p>This paste has expired, reached its view limit, or does not exist.</p>', 404);
-        const remaining = paste.remaining_views === null ? 'No view limit' : `${paste.remaining_views} views remaining after this visit`;
-        const expiresAt = paste.expires_at ? new Date(paste.expires_at) : null;
-        if (expiresAt && !paste.read_at) throw new Error('Missing database read time');
-        const expiry = expiresAt ? `Expires at <time id="expiry-time" datetime="${expiresAt.toISOString()}">${expiresAt.toISOString()} UTC</time>` : 'No time limit';
-        const remainingMs = expiresAt ? Math.max(0, expiresAt.getTime() - new Date(paste.read_at!).getTime()) : null;
-        const expiryData = expiresAt ? ` data-expires-at="${expiresAt.getTime()}" data-remaining-ms="${remainingMs}"` : '';
-        return htmlPage('Shared text', `<p class="meta" id="expiry-status"${expiryData}>${remaining} &middot; ${expiry}</p><pre id="paste-content">${escapeHtml(paste.content)}</pre><p class="meta" id="visit-note">Refreshing this page consumes another view.</p>`, 200, Boolean(expiresAt));
+        if (!await getStore().available(id)) return htmlPage('Paste unavailable', '<p>This paste has expired, reached its view limit, or does not exist.</p>', 404);
+        return htmlPage('Shared text', `<div id="paste-view" data-paste-id="${id}"><p class="meta" id="paste-status">Loading paste… Enable JavaScript to view it.</p><pre id="paste-content" hidden></pre><p class="meta" id="visit-note" hidden>Refreshing this page consumes another view.</p></div>`, 200, true);
       } catch { return htmlPage('Temporarily unavailable', '<p>We could not reach storage. Please try again later.</p>', 503); }
     }
   };
 }
-export function escapeHtml(value: string) {
-  return value.replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
-}
-function htmlPage(title: string, body: string, status = 200, hasExpiry = false) {
-  const script = hasExpiry ? '<script src="/paste-expiry.js" defer></script>' : '';
-  return new Response(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} · Pastebin Lite</title><link rel="stylesheet" href="/paste.css">${script}</head><body><main><a class="brand" href="/">P / Pastebin Lite</a><section><p class="eyebrow">A LITTLE SPACE FOR YOUR WORDS</p><h1>${title}</h1>${body}<a class="button" href="/">Create a new paste</a></section></main></body></html>`, { status, headers: { ...headers, 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" } });
+function htmlPage(title: string, body: string, status = 200, needsScript = false) {
+  const script = needsScript ? '<script src="/paste-view.js" defer></script>' : '';
+  return new Response(`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} · Pastebin Lite</title><link rel="stylesheet" href="/paste.css">${script}</head><body><main><a class="brand" href="/">P / Pastebin Lite</a><section><p class="eyebrow">A LITTLE SPACE FOR YOUR WORDS</p><h1>${title}</h1>${body}<a class="button" href="/">Create a new paste</a></section></main></body></html>`, { status, headers: { ...headers, 'Content-Type': 'text/html; charset=utf-8', 'Content-Security-Policy': "default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'" } });
 }

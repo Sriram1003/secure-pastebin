@@ -20,6 +20,13 @@ export function createStore(query: Query) {
       if (!/^[A-Za-z0-9_-]{22}$/.test(id)) return null;
       return (await query<Row>(CONSUME_SQL, [id]))[0] ?? null;
     },
+    async available(id: string) {
+      if (!/^[A-Za-z0-9_-]{22}$/.test(id)) return false;
+      const rows = await query<{ id: string }>(`SELECT id FROM pastes
+        WHERE id = $1 AND (expires_at IS NULL OR expires_at > statement_timestamp())
+        AND (remaining_views IS NULL OR remaining_views > 0)`, [id]);
+      return rows.length > 0;
+    },
     async healthy() { await query('SELECT id FROM pastes LIMIT 0'); }
   };
 }
